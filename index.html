@@ -40,6 +40,7 @@
   .dot.on { background: var(--good); }
   .dot.off { background: var(--bad); }
   .pill.aviso { color: var(--warn); border-color: var(--warn); }
+  .pill[hidden] { display: none; }
 
   main {
     display: grid; gap: 16px; padding: 20px 24px; max-width: 1280px; margin: 0 auto;
@@ -367,8 +368,7 @@ function atualizarStatus(s) {
   $("txtGateway").textContent = "Gateway Python: " +
     (!s.online ? "offline" : s.erro ? (s.erro.includes("limite") ? "API limitou, aguardando" : "erro na API")
                : `online · a cada ${s.intervalo}s`);
-  $("txtGateway").parentElement.title = [s.gateway, s.erro].filter(Boolean).join("
-");
+  $("txtGateway").parentElement.title = [s.gateway, s.erro].filter(Boolean).join(" | ");
   if (s.intervalo) $("intervalo").value = s.intervalo;
   $("btnAtualizar").disabled = !s.online;
 }
