@@ -1,0 +1,47 @@
+{
+  // Alternativa sem depurador: Ctrl+Shift+P -> "Tasks: Run Task" -> "Iniciar projeto".
+  "version": "2.0.0",
+  "tasks": [
+    {
+      "label": "Instalar dependências",
+      "type": "shell",
+      "command": "python -m pip install -r requirements.txt",
+      "problemMatcher": []
+    },
+    {
+      "label": "Gateway (projeto.py)",
+      "type": "shell",
+      "command": "python projeto.py",
+      "isBackground": true,
+      "presentation": { "group": "projeto", "panel": "dedicated" },
+      "problemMatcher": []
+    },
+    {
+      "label": "Servidor web (http.server 8000)",
+      "type": "shell",
+      "command": "python -m http.server 8000",
+      "isBackground": true,
+      "presentation": { "group": "projeto", "panel": "dedicated" },
+      "problemMatcher": []
+    },
+    {
+      "label": "Abrir painel no navegador",
+      "type": "shell",
+      "windows": {
+        "command": "Start-Sleep -Seconds 2; Start-Process http://localhost:8000",
+        "options": { "shell": { "executable": "powershell.exe", "args": ["-NoProfile", "-Command"] } }
+      },
+      "linux": { "command": "xdg-open http://localhost:8000" },
+      "osx": { "command": "open http://localhost:8000" },
+      "presentation": { "reveal": "never" },
+      "problemMatcher": []
+    },
+    {
+      "label": "Iniciar projeto",
+      "dependsOn": ["Gateway (projeto.py)", "Servidor web (http.server 8000)", "Abrir painel no navegador"],
+      "dependsOrder": "parallel",
+      "group": { "kind": "build", "isDefault": true },
+      "problemMatcher": []
+    }
+  ]
+}

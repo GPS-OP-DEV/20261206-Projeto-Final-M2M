@@ -1,0 +1,37 @@
+{
+  // Execute pela aba "Executar e Depurar" (Ctrl+Shift+D) ou pressione F5.
+  // "Projeto completo" sobe o gateway e o servidor web juntos e abre o navegador.
+  "version": "0.2.0",
+  "configurations": [
+    {
+      "name": "Gateway (projeto.py)",
+      "type": "debugpy",
+      "request": "launch",
+      "program": "${workspaceFolder}/projeto.py",
+      "cwd": "${workspaceFolder}",
+      "console": "integratedTerminal",
+      "env": { "PYTHONIOENCODING": "utf-8" }
+    },
+    {
+      "name": "Servidor web (http.server 8000)",
+      "type": "debugpy",
+      "request": "launch",
+      "module": "http.server",
+      "args": ["8000"],
+      "cwd": "${workspaceFolder}",
+      "console": "integratedTerminal",
+      "serverReadyAction": {
+        "pattern": "Serving HTTP on .* port (\d+)",
+        "uriFormat": "http://localhost:%s",
+        "action": "openExternally"
+      }
+    }
+  ],
+  "compounds": [
+    {
+      "name": "Projeto completo (gateway + painel)",
+      "configurations": ["Gateway (projeto.py)", "Servidor web (http.server 8000)"],
+      "stopAll": true
+    }
+  ]
+}

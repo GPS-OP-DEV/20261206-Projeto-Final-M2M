@@ -1,0 +1,539 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Monitor de Cotações M2M</title>
+<script src="https://unpkg.com/mqtt@5.10.1/dist/mqtt.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.6/dist/chart.umd.min.js"></script>
+<style>
+  :root {
+    --bg: #111111;
+    --surface: #191919;
+    --surface-2: #232323;
+    --border: #2e2e2e;
+    --text: #efefef;
+    --text-2: #9c9c9c;
+    --accent: #338ced;
+    --good: #0aac23;
+    --bad: #e5484d;
+    --warn: #fbb315;
+    --radius: 10px;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; background: var(--bg); color: var(--text);
+    font: 15px/1.45 "Segoe UI", system-ui, sans-serif;
+  }
+  header {
+    display: flex; align-items: center; justify-content: space-between; gap: 16px;
+    padding: 16px 24px; border-bottom: 1px solid var(--border); flex-wrap: wrap;
+  }
+  header h1 { margin: 0; font-size: 20px; font-weight: 600; }
+  header p { margin: 2px 0 0; color: var(--text-2); font-size: 13px; }
+  .pills { display: flex; gap: 8px; flex-wrap: wrap; }
+  .pill {
+    display: inline-flex; align-items: center; gap: 6px; padding: 4px 10px;
+    border: 1px solid var(--border); border-radius: 999px; font-size: 13px; color: var(--text-2);
+  }
+  .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--text-2); }
+  .dot.on { background: var(--good); }
+  .dot.off { background: var(--bad); }
+
+  main {
+    display: grid; gap: 16px; padding: 20px 24px; max-width: 1280px; margin: 0 auto;
+    grid-template-columns: 2fr 1fr;
+  }
+  @media (max-width: 900px) { main { grid-template-columns: 1fr; } }
+  .full { grid-column: 1 / -1; }
+  .card {
+    background: var(--surface); border: 1px solid var(--border);
+    border-radius: var(--radius); padding: 16px;
+  }
+  .card h2 { margin: 0 0 12px; font-size: 15px; font-weight: 600; }
+  .card h2 small { color: var(--text-2); font-weight: 400; }
+
+  /* Cartões de cotação */
+  .quotes { display: grid; gap: 12px; grid-template-columns: repeat(4, 1fr); }
+  @media (max-width: 900px) { .quotes { grid-template-columns: repeat(2, 1fr); } }
+  .quote {
+    background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius);
+    padding: 14px 16px; cursor: pointer; text-align: left; color: inherit; font: inherit;
+    transition: border-color .15s;
+  }
+  .quote:hover { border-color: #555; }
+  .quote.sel { border-color: var(--accent); box-shadow: inset 0 0 0 1px var(--accent); }
+  .quote .code { font-size: 13px; color: var(--text-2); }
+  .quote .value { font-size: 26px; font-weight: 600; margin: 2px 0; font-variant-numeric: tabular-nums; }
+  .quote .var { font-size: 13px; font-variant-numeric: tabular-nums; }
+  .up { color: var(--good); }
+  .down { color: var(--bad); }
+  .quote .when { font-size: 12px; color: var(--text-2); margin-top: 4px; }
+  .quote.flash { animation: flash .8s; }
+  @keyframes flash { from { background: #1d2c3d; } to { background: var(--surface); } }
+
+  .chart-box { position: relative; height: 280px; }
+  .chart-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; flex-wrap: wrap; }
+  .chart-head h2 { margin-bottom: 2px; }
+  .chart-info { color: var(--text-2); font-size: 13px; margin-bottom: 10px; min-height: 19px; font-variant-numeric: tabular-nums; }
+  .periodos { display: inline-flex; border: 1px solid var(--border); border-radius: 8px; overflow: hidden; }
+  .periodos button {
+    width: auto; border: 0; border-radius: 0; background: transparent; color: var(--text-2);
+    font-weight: 400; padding: 4px 12px; font-size: 13px;
+  }
+  .periodos button + button { border-left: 1px solid var(--border); }
+  .periodos button.sel { background: var(--accent); color: #fff; font-weight: 600; }
+  .empty { color: var(--text-2); font-size: 14px; padding: 24px 0; text-align: center; }
+
+  /* Formulários */
+  label { display: block; font-size: 13px; color: var(--text-2); margin-bottom: 4px; }
+  .row { display: flex; gap: 8px; margin-bottom: 10px; }
+  .row > * { flex: 1; }
+  input, select, button {
+    font: inherit; color: var(--text); background: var(--surface-2);
+    border: 1px solid var(--border); border-radius: 8px; padding: 8px 10px; width: 100%;
+  }
+  button { cursor: pointer; background: var(--accent); border-color: var(--accent); font-weight: 600; }
+  button.ghost { background: transparent; border-color: var(--border); font-weight: 400; }
+  button:disabled { opacity: .5; cursor: not-allowed; }
+  .result { font-size: 22px; font-weight: 600; margin-top: 4px; font-variant-numeric: tabular-nums; }
+
+  ul.alerts { list-style: none; margin: 12px 0 0; padding: 0; max-height: 220px; overflow: auto; }
+  ul.alerts li {
+    display: flex; justify-content: space-between; align-items: center; gap: 8px;
+    padding: 8px 0; border-top: 1px solid var(--border); font-size: 14px;
+  }
+  ul.alerts li .meta { color: var(--text-2); font-size: 12px; }
+  ul.alerts li button { width: auto; padding: 2px 10px; }
+  .tag { font-size: 11px; padding: 1px 6px; border-radius: 4px; border: 1px solid var(--border); }
+  .tag.fired { color: var(--warn); border-color: var(--warn); }
+
+  /* Log MQTT */
+  .log {
+    font: 12px/1.5 Consolas, monospace; background: #0b0b0b; border-radius: 8px;
+    padding: 10px; height: 200px; overflow: auto; white-space: pre-wrap; word-break: break-all;
+  }
+  .log .in { color: #7fb8f5; }
+  .log .out { color: #e0b155; }
+  .log .sys { color: var(--text-2); }
+
+  /* Toast de alerta */
+  #toasts { position: fixed; right: 20px; bottom: 20px; display: grid; gap: 8px; z-index: 10; }
+  .toast {
+    background: #2a2210; border: 1px solid var(--warn); border-radius: var(--radius);
+    padding: 12px 16px; max-width: 340px; box-shadow: 0 6px 24px #0008;
+  }
+  .toast b { color: var(--warn); }
+</style>
+</head>
+<body>
+
+<header>
+  <div>
+    <h1>Monitor de Cotações M2M</h1>
+    <p>Python ⇄ broker EMQX (MQTT) ⇄ navegador · dados da AwesomeAPI · histórico em SQLite</p>
+  </div>
+  <div class="pills">
+    <span class="pill"><span class="dot" id="dotBroker"></span><span id="txtBroker">Broker: conectando…</span></span>
+    <span class="pill"><span class="dot" id="dotGateway"></span><span id="txtGateway">Gateway Python: aguardando…</span></span>
+  </div>
+</header>
+
+<main>
+  <section class="quotes full" id="quotes"></section>
+
+  <section class="card">
+    <div class="chart-head">
+      <h2 id="chartTitle">Histórico <small>(clique em uma moeda acima)</small></h2>
+      <div class="periodos" id="periodos">
+        <button data-p="ao_vivo">Ao vivo</button>
+        <button data-p="30">1M</button>
+        <button data-p="180">6M</button>
+        <button data-p="365">1A</button>
+        <button data-p="730">2A</button>
+      </div>
+    </div>
+    <div class="chart-info" id="chartInfo"></div>
+    <div class="chart-box"><canvas id="chart"></canvas></div>
+  </section>
+
+  <section class="card">
+    <h2>Controle do gateway</h2>
+    <label for="intervalo">Intervalo de consulta à API</label>
+    <div class="row">
+      <select id="intervalo">
+        <option value="15">15 segundos</option>
+        <option value="30">30 segundos</option>
+        <option value="60">1 minuto</option>
+        <option value="120">2 minutos</option>
+        <option value="300">5 minutos</option>
+      </select>
+    </div>
+    <button id="btnAtualizar">Atualizar agora</button>
+
+    <h2 style="margin-top:20px">Conversor</h2>
+    <div class="row">
+      <div><label for="convValor">Valor em R$</label><input id="convValor" type="number" value="1000" min="0" step="any"></div>
+      <div><label for="convMoeda">Para</label><select id="convMoeda"></select></div>
+    </div>
+    <div class="result" id="convResultado">—</div>
+  </section>
+
+  <section class="card">
+    <h2>Criar alerta de preço</h2>
+    <form id="formAlerta">
+      <div class="row">
+        <div><label for="alMoeda">Moeda</label><select id="alMoeda"></select></div>
+        <div><label for="alCond">Condição</label>
+          <select id="alCond"><option value="acima">Subir acima de</option><option value="abaixo">Cair abaixo de</option></select>
+        </div>
+      </div>
+      <div class="row">
+        <div><label for="alValor">Valor (R$)</label><input id="alValor" type="number" step="any" min="0" required></div>
+      </div>
+      <button type="submit">Criar alerta</button>
+    </form>
+    <ul class="alerts" id="listaAlertas"></ul>
+  </section>
+
+  <section class="card">
+    <h2>Mensagens MQTT <small>(↓ recebidas · ↑ enviadas)</small></h2>
+    <div class="log" id="log"></div>
+  </section>
+</main>
+
+<div id="toasts"></div>
+
+<script>
+// ---------------------------------------------------------------------------
+// Configuração – o PREFIXO precisa ser igual ao do projeto.py
+// ---------------------------------------------------------------------------
+const BROKER_URL = "wss://broker.emqx.io:8084/mqtt";   // MQTT sobre WebSocket
+const PREFIXO = "m2m-cotacoes/a7f3k9";
+const T = {
+  status:   `${PREFIXO}/status`,
+  cotacoes: `${PREFIXO}/cotacoes`,
+  historico:`${PREFIXO}/historico`,
+  lista:    `${PREFIXO}/alertas/lista`,
+  disparo:  `${PREFIXO}/alertas/disparo`,
+  comandos: `${PREFIXO}/comandos`,
+};
+const MOEDAS = {
+  "USD-BRL": { nome: "Dólar",    simbolo: "US$" },
+  "EUR-BRL": { nome: "Euro",     simbolo: "€"   },
+  "BTC-BRL": { nome: "Bitcoin",  simbolo: "₿"   },
+  "ETH-BRL": { nome: "Ethereum", simbolo: "Ξ"   },
+};
+
+const brl = (v) => v.toLocaleString("pt-BR", { style: "currency", currency: "BRL",
+  maximumFractionDigits: v < 100 ? 4 : 2 });
+const hora = (iso) => iso ? new Date(iso).toLocaleTimeString("pt-BR") : "—";
+const $ = (id) => document.getElementById(id);
+
+let ultimas = {};            // moeda -> última leitura
+let selecionada = "BTC-BRL";
+let historico = [];          // pontos da moeda selecionada
+let periodo = "730";         // "ao_vivo" ou número de dias do histórico diário
+let historicoPronto = false; // o gateway já baixou os 2 anos de histórico?
+const NOMES_PERIODO = { ao_vivo: "leituras ao vivo", 30: "último mês", 180: "últimos 6 meses",
+                        365: "último ano", 730: "últimos 2 anos" };
+
+// ---------------------------------------------------------------------------
+// Log de mensagens (ajuda a explicar o fluxo MQTT na apresentação)
+// ---------------------------------------------------------------------------
+function registrar(tipo, texto) {
+  const el = $("log");
+  const linha = document.createElement("div");
+  linha.className = tipo;
+  const seta = tipo === "in" ? "↓" : tipo === "out" ? "↑" : "•";
+  linha.textContent = `${new Date().toLocaleTimeString("pt-BR")} ${seta} ${texto}`;
+  el.appendChild(linha);
+  while (el.children.length > 200) el.firstChild.remove();
+  el.scrollTop = el.scrollHeight;
+}
+
+// ---------------------------------------------------------------------------
+// Conexão MQTT
+// ---------------------------------------------------------------------------
+const cliente = mqtt.connect(BROKER_URL, {
+  clientId: "painel-" + Math.random().toString(16).slice(2, 10),
+  clean: true,
+  reconnectPeriod: 3000,
+});
+
+cliente.on("connect", () => {
+  setBroker(true);
+  registrar("sys", `Conectado a ${BROKER_URL}`);
+  cliente.subscribe(`${PREFIXO}/#`, { qos: 1 }, () => {
+    enviar({ acao: "sincronizar" });   // pede o estado atual ao gateway
+    pedirHistorico();
+  });
+});
+cliente.on("reconnect", () => setBroker(false, "reconectando…"));
+cliente.on("close", () => setBroker(false, "desconectado"));
+cliente.on("error", (e) => registrar("sys", "Erro: " + e.message));
+
+cliente.on("message", (topico, payload) => {
+  const texto = payload.toString();
+  if (topico === T.comandos) return; // nossos próprios comandos (já logados como ↑)
+  registrar("in", `${topico.replace(PREFIXO + "/", "")}  ${resumir(texto)}`);
+  let dados;
+  try { dados = JSON.parse(texto); } catch { return; }
+
+  if (topico === T.status)        atualizarStatus(dados);
+  else if (topico === T.cotacoes) receberCotacoes(dados);
+  else if (topico === T.historico && dados.moeda === selecionada && (dados.periodo || "ao_vivo") === periodo) {
+    historico = dados.pontos; desenharGrafico();
+  }
+  else if (topico === T.lista)    desenharAlertas(dados);
+  else if (topico === T.disparo)  mostrarDisparo(dados);
+});
+
+function enviar(comando) {
+  if (!cliente.connected) return;
+  const texto = JSON.stringify(comando);
+  cliente.publish(T.comandos, texto, { qos: 1 });
+  registrar("out", `comandos  ${texto}`);
+}
+
+const resumir = (t) => t.length > 140 ? t.slice(0, 140) + "…" : t;
+
+function setBroker(ok, txt) {
+  $("dotBroker").className = "dot " + (ok ? "on" : "off");
+  $("txtBroker").textContent = "Broker: " + (ok ? "conectado" : txt);
+}
+
+// Se o gateway parar de mandar status (queda sem aviso), marca como offline.
+let ultimoStatus = 0, intervaloAtual = 30;
+setInterval(() => {
+  if (ultimoStatus && Date.now() - ultimoStatus > (intervaloAtual * 2.5 + 10) * 1000)
+    atualizarStatus({ online: false });
+}, 5000);
+
+function atualizarStatus(s) {
+  if (s.online) { ultimoStatus = Date.now(); intervaloAtual = s.intervalo || intervaloAtual; }
+  if (s.online && s.historico_pronto !== historicoPronto) {
+    historicoPronto = !!s.historico_pronto;
+    if (historicoPronto && periodo !== "ao_vivo") pedirHistorico(); // chegou o histórico longo
+    desenharGrafico();
+  }
+  $("dotGateway").className = "dot " + (s.online && !s.erro ? "on" : "off");
+  $("txtGateway").textContent = "Gateway Python: " +
+    (!s.online ? "offline" : s.erro ? "erro na API" : `online · a cada ${s.intervalo}s`);
+  if (s.intervalo) $("intervalo").value = s.intervalo;
+  $("btnAtualizar").disabled = !s.online;
+}
+
+// ---------------------------------------------------------------------------
+// Cotações
+// ---------------------------------------------------------------------------
+function montarCartoes() {
+  const opcoes = Object.entries(MOEDAS)
+    .map(([k, m]) => `<option value="${k}">${m.nome} (${k.split("-")[0]})</option>`).join("");
+  $("convMoeda").innerHTML = opcoes;
+  $("alMoeda").innerHTML = opcoes;
+  $("alMoeda").value = selecionada;
+
+  $("quotes").innerHTML = Object.entries(MOEDAS).map(([k, m]) => `
+    <button class="quote ${k === selecionada ? "sel" : ""}" data-moeda="${k}">
+      <div class="code">${m.nome} · ${k.replace("-", "/")}</div>
+      <div class="value" id="v-${k}">—</div>
+      <div class="var" id="p-${k}">aguardando dados…</div>
+      <div class="when" id="w-${k}"></div>
+    </button>`).join("");
+
+  document.querySelectorAll(".quote").forEach((b) => b.addEventListener("click", () => {
+    selecionada = b.dataset.moeda;
+    document.querySelectorAll(".quote").forEach((x) => x.classList.toggle("sel", x === b));
+    $("alMoeda").value = selecionada;
+    historico = [];
+    desenharGrafico();
+    pedirHistorico();
+  }));
+}
+
+function receberCotacoes(dados) {
+  for (const c of dados.cotacoes) {
+    const anterior = ultimas[c.moeda];
+    ultimas[c.moeda] = c;
+    $("v-" + c.moeda).textContent = brl(c.valor);
+    const sobe = c.variacao_pct >= 0;
+    $("p-" + c.moeda).className = "var " + (sobe ? "up" : "down");
+    $("p-" + c.moeda).textContent = `${sobe ? "▲" : "▼"} ${c.variacao_pct.toFixed(2)}% no dia`;
+    $("w-" + c.moeda).textContent = `mín ${brl(c.minima)} · máx ${brl(c.maxima)} · ${hora(c.registrado_em)}`;
+    if (anterior && anterior.valor !== c.valor) {
+      const el = document.querySelector(`[data-moeda="${c.moeda}"]`);
+      el.classList.remove("flash"); void el.offsetWidth; el.classList.add("flash");
+    }
+    if (c.moeda === selecionada && historico.length) adicionarAoGrafico(c);
+  }
+  if (!$("alValor").value && ultimas[selecionada]) $("alValor").placeholder = ultimas[selecionada].valor;
+  converter();
+}
+
+function pedirHistorico() { enviar({ acao: "historico", moeda: selecionada, periodo }); }
+
+// Leva a cotação ao vivo para o gráfico aberto.
+function adicionarAoGrafico(c) {
+  const ultimo = historico[historico.length - 1];
+  if (periodo === "ao_vivo") {
+    if (ultimo.registrado_em === c.registrado_em) return;
+    historico.push({ valor: c.valor, registrado_em: c.registrado_em });
+    if (historico.length > 60) historico.shift();
+  } else {
+    const dia = c.data_api.slice(0, 10);            // no diário, atualiza o dia de hoje
+    if (ultimo.data === dia) ultimo.valor = c.valor;
+    else if (ultimo.data < dia) historico.push({ data: dia, valor: c.valor });
+    else return;
+  }
+  desenharGrafico();
+}
+
+document.querySelectorAll("#periodos button").forEach((b) => {
+  b.classList.toggle("sel", b.dataset.p === periodo);
+  b.addEventListener("click", () => {
+    periodo = b.dataset.p;
+    document.querySelectorAll("#periodos button").forEach((x) => x.classList.toggle("sel", x === b));
+    historico = [];
+    desenharGrafico();
+    pedirHistorico();
+  });
+});
+
+const dataCurta = (iso) => { const [a, m, d] = iso.split("-"); return `${d}/${m}/${a.slice(2)}`; };
+
+// ---------------------------------------------------------------------------
+// Gráfico (série única: o título nomeia a moeda, sem legenda)
+// ---------------------------------------------------------------------------
+const crosshair = {
+  id: "crosshair",
+  afterDraw(chart) {
+    const a = chart.tooltip?.getActiveElements?.();
+    if (!a || !a.length) return;
+    const x = a[0].element.x, { top, bottom } = chart.chartArea, ctx = chart.ctx;
+    ctx.save(); ctx.strokeStyle = "#555"; ctx.lineWidth = 1;
+    ctx.beginPath(); ctx.moveTo(x, top); ctx.lineTo(x, bottom); ctx.stroke(); ctx.restore();
+  },
+};
+
+const grafico = new Chart($("chart"), {
+  type: "line",
+  data: { labels: [], datasets: [{
+    data: [], borderColor: "#338ced", backgroundColor: "rgba(51,140,237,.12)", fill: true,
+    borderWidth: 2, tension: 0.25, pointRadius: 0, pointHoverRadius: 5,
+    pointHoverBackgroundColor: "#338ced", pointHoverBorderColor: "#191919", pointHoverBorderWidth: 2,
+  }]},
+  options: {
+    responsive: true, maintainAspectRatio: false, animation: false,
+    interaction: { mode: "index", intersect: false },
+    plugins: {
+      legend: { display: false },
+      tooltip: {
+        backgroundColor: "#232323", borderColor: "#2e2e2e", borderWidth: 1,
+        titleColor: "#9c9c9c", bodyColor: "#efefef", displayColors: false,
+        callbacks: { label: (c) => brl(c.parsed.y) },
+      },
+    },
+    scales: {
+      x: { ticks: { color: "#9c9c9c", maxTicksLimit: 6, maxRotation: 0 }, grid: { display: false } },
+      y: { ticks: { color: "#9c9c9c", callback: (v) => brl(v) }, grid: { color: "#262626" }, border: { display: false } },
+    },
+  },
+  plugins: [crosshair],
+});
+
+function desenharGrafico() {
+  const m = MOEDAS[selecionada];
+  $("chartTitle").textContent = `Histórico · ${m.nome} em R$`;
+  const diario = periodo !== "ao_vivo";
+  let info;
+  if (diario && !historicoPronto && historico.length < 20) {
+    info = "Carregando o histórico de 2 anos da API (só na primeira execução)…";
+  } else if (!historico.length) {
+    info = "Sem dados ainda.";
+  } else {
+    const vals = historico.map((p) => p.valor);
+    const ini = vals[0], fim = vals[vals.length - 1], pct = (fim / ini - 1) * 100;
+    info = `${NOMES_PERIODO[periodo]} · ${historico.length} ${diario ? "dias" : "leituras"} no SQLite · ` +
+      `<span class="${pct >= 0 ? "up" : "down"}">${pct >= 0 ? "▲" : "▼"} ${Math.abs(pct).toFixed(2)}%</span> · ` +
+      `mín ${brl(Math.min(...vals))} · máx ${brl(Math.max(...vals))}`;
+  }
+  $("chartInfo").innerHTML = info;
+  grafico.data.labels = historico.map((p) => p.data ? dataCurta(p.data) : hora(p.registrado_em));
+  grafico.data.datasets[0].data = historico.map((p) => p.valor);
+  grafico.update();
+}
+
+// ---------------------------------------------------------------------------
+// Conversor
+// ---------------------------------------------------------------------------
+function converter() {
+  const c = ultimas[$("convMoeda").value];
+  const v = parseFloat($("convValor").value);
+  if (!c || isNaN(v)) { $("convResultado").textContent = "—"; return; }
+  const m = MOEDAS[c.moeda];
+  const qtd = v / c.valor;
+  $("convResultado").textContent =
+    `${m.simbolo} ${qtd.toLocaleString("pt-BR", { maximumFractionDigits: qtd < 1 ? 8 : 2 })}`;
+}
+$("convValor").addEventListener("input", converter);
+$("convMoeda").addEventListener("change", converter);
+
+// ---------------------------------------------------------------------------
+// Alertas
+// ---------------------------------------------------------------------------
+$("formAlerta").addEventListener("submit", (e) => {
+  e.preventDefault();
+  const valor = parseFloat($("alValor").value);
+  if (!(valor > 0)) return;
+  enviar({ acao: "criar_alerta", moeda: $("alMoeda").value, condicao: $("alCond").value, valor });
+  $("alValor").value = "";
+});
+
+$("alMoeda").addEventListener("change", () => {
+  const c = ultimas[$("alMoeda").value];
+  if (c) $("alValor").placeholder = c.valor;
+});
+
+function desenharAlertas(lista) {
+  const ul = $("listaAlertas");
+  if (!lista.length) { ul.innerHTML = `<li class="meta">Nenhum alerta cadastrado.</li>`; return; }
+  ul.innerHTML = lista.map((a) => {
+    const nome = MOEDAS[a.moeda]?.nome ?? a.moeda;
+    const meta = a.ativo
+      ? `criado às ${hora(a.criado_em)}`
+      : `<span class="tag fired">disparado</span> às ${hora(a.disparado_em)} · ${brl(a.valor_disparo)}`;
+    return `<li><div>${nome} ${a.condicao === "acima" ? "≥" : "≤"} ${brl(a.valor)}
+        <div class="meta">${meta}</div></div>
+      <button class="ghost" data-id="${a.id}" title="Remover">✕</button></li>`;
+  }).join("");
+  ul.querySelectorAll("button").forEach((b) =>
+    b.addEventListener("click", () => enviar({ acao: "remover_alerta", id: +b.dataset.id })));
+}
+
+function mostrarDisparo(a) {
+  const nome = MOEDAS[a.moeda]?.nome ?? a.moeda;
+  const t = document.createElement("div");
+  t.className = "toast";
+  t.innerHTML = `<b>⚠ Alerta disparado</b><br>${nome} ${a.condicao === "acima" ? "subiu acima de" : "caiu abaixo de"}
+    ${brl(a.valor)}<br>Cotação atual: <b>${brl(a.valor_disparo)}</b>`;
+  $("toasts").appendChild(t);
+  setTimeout(() => t.remove(), 8000);
+  if ("Notification" in window && Notification.permission === "granted")
+    new Notification("Alerta de cotação", { body: `${nome}: ${brl(a.valor_disparo)}` });
+}
+
+// ---------------------------------------------------------------------------
+// Controles do gateway
+// ---------------------------------------------------------------------------
+$("intervalo").addEventListener("change", (e) => enviar({ acao: "intervalo", segundos: +e.target.value }));
+$("btnAtualizar").addEventListener("click", () => enviar({ acao: "atualizar" }));
+$("btnAtualizar").disabled = true;
+
+if ("Notification" in window && Notification.permission === "default") Notification.requestPermission();
+
+montarCartoes();
+desenharGrafico();
+</script>
+</body>
+</html>
