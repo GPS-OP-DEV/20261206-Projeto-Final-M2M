@@ -39,6 +39,7 @@
   .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--text-2); }
   .dot.on { background: var(--good); }
   .dot.off { background: var(--bad); }
+  .pill.aviso { color: var(--warn); border-color: var(--warn); }
 
   main {
     display: grid; gap: 16px; padding: 20px 24px; max-width: 1280px; margin: 0 auto;
@@ -136,6 +137,7 @@
   <div class="pills">
     <span class="pill"><span class="dot" id="dotBroker"></span><span id="txtBroker">Broker: conectando…</span></span>
     <span class="pill"><span class="dot" id="dotGateway"></span><span id="txtGateway">Gateway Python: aguardando…</span></span>
+    <span class="pill aviso" id="avisoGateways" hidden></span>
   </div>
 </header>
 
@@ -265,8 +267,7 @@ cliente.on("connect", () => {
   setBroker(true);
   registrar("sys", `Conectado a ${BROKER_URL}`);
   cliente.subscribe(`${PREFIXO}/#`, { qos: 1 }, () => {
-    enviar({ acao: "sincronizar" });   // pede o estado atual ao gateway
-    pedirHistorico();
+    enviar({ acao: "sincronizar" });   // pede o estado atual a quem estiver online
   });
 });
 cliente.on("reconnect", () => setBroker(false, "reconectando…"));
@@ -280,17 +281,58 @@ cliente.on("message", (topico, payload) => {
   let dados;
   try { dados = JSON.parse(texto); } catch { return; }
 
+  // Cada mensagem traz o id do gateway que a enviou. O painel usa só UM
+  // gateway; se houver outro rodando (ex.: PC e AWS juntos), mostra um aviso.
+  const g = dados.gateway || "gw-sem-id";
+  if (topico === T.status && !gatewayAtivo && dados.online) escolherGateway(g);
+  if (g !== gatewayAtivo) {
+    if (gatewayAtivo && dados.online !== false) { outrosGateways.set(g, Date.now()); atualizarAviso(); }
+    return;
+  }
+
   if (topico === T.status)        atualizarStatus(dados);
   else if (topico === T.cotacoes) receberCotacoes(dados);
   else if (topico === T.historico && dados.moeda === selecionada && (dados.periodo || "ao_vivo") === periodo) {
     historico = dados.pontos; desenharGrafico();
   }
-  else if (topico === T.lista)    desenharAlertas(dados);
+  else if (topico === T.lista)    desenharAlertas(dados.alertas ?? dados);
   else if (topico === T.disparo)  mostrarDisparo(dados);
 });
 
+// ---------------------------------------------------------------------------
+// Escolha do gateway
+// ---------------------------------------------------------------------------
+let gatewayAtivo = null;
+const outrosGateways = new Map();   // id -> última vez que apareceu
+
+function escolherGateway(id) {
+  gatewayAtivo = id;
+  outrosGateways.delete(id);
+  historicoPronto = false;
+  registrar("sys", `Usando o gateway ${id}`);
+  enviar({ acao: "sincronizar" });
+  pedirHistorico();
+  atualizarAviso();
+}
+
+function liberarGateway() {
+  registrar("sys", `Gateway ${gatewayAtivo} saiu; aguardando outro`);
+  gatewayAtivo = null;
+  enviar({ acao: "sincronizar" });   // se houver outro online, ele assume
+}
+
+function atualizarAviso() {
+  for (const [id, visto] of outrosGateways) if (Date.now() - visto > 90000) outrosGateways.delete(id);
+  const el = $("avisoGateways");
+  el.hidden = outrosGateways.size === 0;
+  el.textContent = `⚠ ${outrosGateways.size + 1} gateways ativos: deixe só um rodando`;
+  el.title = `Em uso: ${gatewayAtivo}
+Ignorado(s): ${[...outrosGateways.keys()].join(", ")}`;
+}
+
 function enviar(comando) {
   if (!cliente.connected) return;
+  if (gatewayAtivo) comando = { ...comando, para: gatewayAtivo };  // só o gateway escolhido responde
   const texto = JSON.stringify(comando);
   cliente.publish(T.comandos, texto, { qos: 1 });
   registrar("out", `comandos  ${texto}`);
@@ -306,12 +348,16 @@ function setBroker(ok, txt) {
 // Se o gateway parar de mandar status (queda sem aviso), marca como offline.
 let ultimoStatus = 0, intervaloAtual = 30;
 setInterval(() => {
-  if (ultimoStatus && Date.now() - ultimoStatus > (intervaloAtual * 2.5 + 10) * 1000)
+  if (gatewayAtivo && ultimoStatus && Date.now() - ultimoStatus > (intervaloAtual * 2.5 + 10) * 1000) {
     atualizarStatus({ online: false });
+    liberarGateway();
+  }
+  atualizarAviso();
 }, 5000);
 
 function atualizarStatus(s) {
   if (s.online) { ultimoStatus = Date.now(); intervaloAtual = s.intervalo || intervaloAtual; }
+  if (s.online === false && s.gateway && s.gateway === gatewayAtivo) liberarGateway();
   if (s.online && s.historico_pronto !== historicoPronto) {
     historicoPronto = !!s.historico_pronto;
     if (historicoPronto && periodo !== "ao_vivo") pedirHistorico(); // chegou o histórico longo
@@ -319,7 +365,10 @@ function atualizarStatus(s) {
   }
   $("dotGateway").className = "dot " + (s.online && !s.erro ? "on" : "off");
   $("txtGateway").textContent = "Gateway Python: " +
-    (!s.online ? "offline" : s.erro ? "erro na API" : `online · a cada ${s.intervalo}s`);
+    (!s.online ? "offline" : s.erro ? (s.erro.includes("limite") ? "API limitou, aguardando" : "erro na API")
+               : `online · a cada ${s.intervalo}s`);
+  $("txtGateway").parentElement.title = [s.gateway, s.erro].filter(Boolean).join("
+");
   if (s.intervalo) $("intervalo").value = s.intervalo;
   $("btnAtualizar").disabled = !s.online;
 }

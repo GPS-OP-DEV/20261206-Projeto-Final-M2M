@@ -103,9 +103,25 @@ No navegador, acesse **`http://IP-PUBLICO:8000`**. Digite o `http://` explicitam
 
 Os indicadores "Broker" e "Gateway Python" devem ficar verdes em poucos segundos. Na primeira execução, o gráfico de 2 anos leva cerca de 30 segundos para aparecer, porque o gateway ainda está baixando o histórico.
 
-> **Importante:** com o gateway rodando na AWS, **não execute o `projeto.py` no seu PC ao mesmo tempo.** Os dois usam os mesmos tópicos MQTT. Cada comando seria respondido em dobro, e cada um teria seu próprio banco e seus próprios alertas. Para mostrar localmente, pare o serviço na AWS (`sudo systemctl stop m2m-gateway`).
+> **Importante:** com o gateway rodando na AWS, **não execute o `projeto.py` (ou o `iniciar.py`) no seu PC ao mesmo tempo.** Os dois usam os mesmos tópicos MQTT, e cada um tem seu próprio banco e seus próprios alertas. O painel usa só o primeiro gateway que encontrar e mostra um aviso amarelo, **"⚠ 2 gateways ativos"**, enquanto o outro estiver rodando. Para mostrar localmente, pare o serviço na AWS (`sudo systemctl stop m2m-gateway`).
 
 ---
+
+## Chave da AwesomeAPI (recomendado na AWS)
+
+Sem chave, a AwesomeAPI limita as requisições por IP, e os IPs da AWS costumam bater nesse limite rápido. Quando isso acontece, o painel mostra **"API limitou, aguardando"**, e o gateway espera sozinho de 1 a 15 minutos antes de tentar de novo. Com uma chave gratuita (100 mil requisições por mês), isso não acontece:
+
+1. Crie uma conta em [awesomeapi.com.br](https://awesomeapi.com.br), confirme o e-mail e copie a chave na seção **API Keys**. Veja as [instruções oficiais](https://docs.awesomeapi.com.br/instrucoes-api-key).
+2. No terminal da instância, rode:
+   ```bash
+   cd ~/20261206-Projeto-Final-M2M
+   echo "COLE-SUA-CHAVE-AQUI" > chave_api.txt
+   sudo systemctl restart m2m-gateway
+   journalctl -u m2m-gateway -n 5
+   ```
+   O log deve mostrar `Chave da AwesomeAPI: configurada`.
+
+O arquivo `chave_api.txt` está no `.gitignore` e nunca vai para o GitHub. A mesma chave funciona no PC: basta criar o arquivo na pasta do projeto.
 
 ## Comandos úteis (no terminal da instância)
 
@@ -136,7 +152,9 @@ Os indicadores "Broker" e "Gateway Python" devem ficar verdes em poucos segundos
 |---|---|
 | A página não abre / *timeout* | A porta 8000 não está liberada no Security Group (Passo 1.4), ou o endereço foi digitado com `https://` |
 | Página abre, "Gateway Python" fica cinza ou vermelho | Veja o log: `journalctl -u m2m-gateway -n 30` |
-| "Gateway: erro na API" | A AwesomeAPI pode ter recusado a requisição (limite de uso). Aumente o intervalo no painel para 1 ou 2 minutos |
+| "API limitou, aguardando" | A AwesomeAPI recusou por excesso de requisições (429). O gateway tenta de novo sozinho; para resolver de vez, configure a [chave da API](#chave-da-awesomeapi-recomendado-na-aws) |
+| Gráfico piscando ou "Sem dados" | Há dois gateways rodando (PC e AWS). Feche o `iniciar.py`/`projeto.py` do PC |
+| "erro na API" | Veja o log: `journalctl -u m2m-gateway -n 30` |
 | `git clone` pede usuário e senha | O repositório está privado; veja a seção abaixo |
 | `bash: deploy/instalar_aws.sh: No such file` | Você não está dentro da pasta clonada; rode `cd 20261206-Projeto-Final-M2M` |
 

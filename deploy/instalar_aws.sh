@@ -57,6 +57,7 @@ User=$USUARIO
 WorkingDirectory=$PASTA
 ExecStart=$PASTA/.venv/bin/python -u projeto.py
 Environment=PYTHONIOENCODING=utf-8
+Environment=TZ=America/Sao_Paulo
 Restart=always
 RestartSec=5
 

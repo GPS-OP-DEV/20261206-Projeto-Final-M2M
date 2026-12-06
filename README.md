@@ -100,6 +100,8 @@ Veja o passo a passo em **[deploy/AWS.md](deploy/AWS.md)**. Depois de clonar o r
 
 ## Observações
 
+- Só deve haver **um gateway rodando por vez** (no PC *ou* na AWS). Se houver dois, o painel usa um e mostra o aviso **"⚠ 2 gateways ativos"**.
+- Se a AwesomeAPI limitar as requisições (erro 429), o gateway pausa sozinho e tenta de novo. Uma [chave gratuita da AwesomeAPI](https://docs.awesomeapi.com.br/instrucoes-api-key), salva em `chave_api.txt`, aumenta o limite.
 - Na **primeira execução**, o gateway leva cerca de 30 segundos para baixar o histórico de 2 anos. Enquanto isso, o painel já funciona normalmente, e o gráfico se atualiza sozinho quando o download termina. Nas execuções seguintes, ele baixa só os dias que faltam.
 
 - O broker público `broker.emqx.io` **não guarda mensagens retidas**. Por isso, ao abrir, o painel envia o comando `sincronizar`, e o gateway responde com o estado atual.

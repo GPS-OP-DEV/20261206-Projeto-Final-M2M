@@ -19,12 +19,20 @@ Este programa é o "dispositivo" (gateway) do sistema. Ele:
 
 Executar:   python projeto.py
 Painel web: python -m http.server 8000   ->   http://localhost:8000
+
+Chave da AwesomeAPI (opcional, aumenta o limite de requisições): crie o
+arquivo chave_api.txt ao lado deste script com a chave, ou defina a variável
+de ambiente AWESOMEAPI_KEY.
 """
 
 import json
+import os
+import platform
+import secrets
 import sqlite3
 import threading
 import time
+import urllib.error
 import urllib.request
 from datetime import date, datetime, timedelta
 from pathlib import Path
@@ -40,6 +48,10 @@ PORTA = 1883                # MQTT via TCP (o navegador usa WebSocket na 8084)
 # Prefixo único dos tópicos: o broker é público, então evitamos colisão com
 # outros usuários. Precisa ser IGUAL ao definido no index.html.
 PREFIXO = "m2m-cotacoes/a7f3k9"
+
+# Identificação deste gateway. Se houver mais de um rodando (ex.: no PC e na
+# AWS), o painel usa só um deles e avisa sobre o outro.
+GATEWAY_ID = f"gw-{platform.system().lower()}-{secrets.token_hex(3)}"
 
 TOPICO_STATUS = f"{PREFIXO}/status"              # gateway online/offline (retido)
 TOPICO_COTACOES = f"{PREFIXO}/cotacoes"          # última leitura (retido)
@@ -61,6 +73,17 @@ INTERVALO_PADRAO = 30                 # segundos entre consultas à API
 INTERVALOS_PERMITIDOS = (15, 30, 60, 120, 300)
 
 ARQUIVO_BANCO = Path(__file__).with_name("cotacoes.db")
+ARQUIVO_CHAVE = Path(__file__).with_name("chave_api.txt")
+
+
+def ler_chave_api():
+    chave = os.environ.get("AWESOMEAPI_KEY", "").strip()
+    if not chave and ARQUIVO_CHAVE.exists():
+        chave = ARQUIVO_CHAVE.read_text(encoding="utf-8").strip()
+    return chave
+
+
+CHAVE_API = ler_chave_api()
 
 # --------------------------------------------------------------------------
 # Estado compartilhado entre a thread principal e a thread do MQTT
@@ -71,6 +94,8 @@ conectado = threading.Event()    # sinaliza que a conexão com o broker foi feit
 ultima_leitura = None            # última mensagem de cotações (para "sincronizar")
 historico_pronto = threading.Event()  # histórico de 2 anos já carregado?
 trava_banco = threading.Lock()   # SQLite acessado por duas threads
+espera_limite = 0                # segundos de pausa após um "429 Too Many Requests"
+liberado_em = 0.0                # instante em que a API pode ser chamada de novo
 
 
 def log(msg):
@@ -225,10 +250,40 @@ def verificar_alertas(leituras):
 # --------------------------------------------------------------------------
 # API pública de cotações
 # --------------------------------------------------------------------------
+class LimiteAPI(Exception):
+    """A API pediu para esperarmos (HTTP 429)."""
+
+
+def requisitar_json(url, timeout=15):
+    """GET na AwesomeAPI respeitando o limite de requisições.
+
+    Ao receber 429, pausa todas as consultas por 60 s; se repetir, dobra a
+    pausa (120 s, 240 s...) até 15 minutos.
+    """
+    global espera_limite, liberado_em
+    restante = liberado_em - time.time()
+    if restante > 0:
+        raise LimiteAPI(f"limite da API atingido; nova tentativa em {int(restante)}s")
+
+    cabecalhos = {"User-Agent": "projeto-m2m/1.0"}
+    if CHAVE_API:
+        cabecalhos["x-api-key"] = CHAVE_API
+    try:
+        with urllib.request.urlopen(urllib.request.Request(url, headers=cabecalhos),
+                                    timeout=timeout) as resp:
+            dados = json.load(resp)
+    except urllib.error.HTTPError as e:
+        if e.code != 429:
+            raise
+        espera_limite = min(max(espera_limite * 2, 60), 900)
+        liberado_em = time.time() + espera_limite
+        raise LimiteAPI(f"limite da API atingido (429); pausa de {espera_limite}s") from None
+    espera_limite = 0
+    return dados
+
+
 def consultar_api():
-    req = urllib.request.Request(URL_API, headers={"User-Agent": "projeto-m2m/1.0"})
-    with urllib.request.urlopen(req, timeout=10) as resp:
-        dados = json.load(resp)
+    dados = requisitar_json(URL_API, timeout=10)
 
     momento = agora()
     leituras = []
@@ -254,9 +309,7 @@ def consultar_api():
 def baixar_janela_diaria(moeda, ini, fim):
     """Baixa os pontos diários de uma moeda entre duas datas."""
     url = URL_DIARIO.format(moeda=moeda, ini=f"{ini:%Y%m%d}", fim=f"{fim:%Y%m%d}")
-    req = urllib.request.Request(url, headers={"User-Agent": "projeto-m2m/1.0"})
-    with urllib.request.urlopen(req, timeout=20) as resp:
-        dados = json.load(resp)
+    dados = requisitar_json(url, timeout=20)
     if not isinstance(dados, list):
         return []
 
@@ -288,15 +341,23 @@ def carregar_historico_longo(cliente):
         total = 0
         while ini <= hoje:
             fim = min(ini + timedelta(days=JANELA_DIAS), hoje)
-            for tentativa in range(3):
+            falhas = 0
+            while True:
                 try:
                     linhas = baixar_janela_diaria(moeda, ini, fim)
                     salvar_diario(linhas)
                     total += len(linhas)
                     break
+                except LimiteAPI as e:
+                    # Espera a API liberar e tenta a mesma janela de novo.
+                    log(f"Histórico {moeda}: {e}")
+                    time.sleep(max(liberado_em - time.time(), 0) + 1)
                 except Exception as e:
-                    log(f"Histórico {moeda} {ini}..{fim}: erro ({e}), tentando de novo")
-                    time.sleep(5 * (tentativa + 1))
+                    falhas += 1
+                    log(f"Histórico {moeda} {ini}..{fim}: erro ({e})")
+                    if falhas >= 3:
+                        break  # desiste desta janela; tenta de novo no próximo início
+                    time.sleep(5 * falhas)
             ini = fim + timedelta(days=1)
             time.sleep(1.5)  # gentileza com a API pública
         log(f"Histórico diário de {moeda}: {total} dias baixados/atualizados")
@@ -310,6 +371,7 @@ def carregar_historico_longo(cliente):
 # MQTT
 # --------------------------------------------------------------------------
 def publicar(cliente, topico, dados, retido=False):
+    dados = {"gateway": GATEWAY_ID, **dados}  # toda mensagem diz de qual gateway veio
     cliente.publish(topico, json.dumps(dados, ensure_ascii=False), qos=1, retain=retido)
 
 
@@ -324,7 +386,7 @@ def publicar_status(cliente, online=True, erro=None):
 
 
 def publicar_alertas(cliente):
-    publicar(cliente, TOPICO_ALERTAS_LISTA, listar_alertas(), retido=True)
+    publicar(cliente, TOPICO_ALERTAS_LISTA, {"alertas": listar_alertas()}, retido=True)
 
 
 def ao_conectar(cliente, userdata, flags, reason_code, properties):
@@ -347,6 +409,9 @@ def ao_receber(cliente, userdata, msg):
     except (ValueError, AttributeError):
         log(f"Comando inválido ignorado: {msg.payload!r}")
         return
+
+    if cmd.get("para") not in (None, GATEWAY_ID):
+        return  # comando endereçado a outro gateway
 
     log(f"Comando recebido: {cmd}")
 
@@ -397,12 +462,13 @@ def ao_receber(cliente, userdata, msg):
 def criar_cliente():
     cliente = mqtt.Client(
         mqtt.CallbackAPIVersion.VERSION2,
-        client_id=f"gateway-cotacoes-{int(time.time())}",
+        client_id=GATEWAY_ID,
     )
     # "Testamento" (Last Will): se o programa cair, o broker avisa o painel.
     cliente.will_set(
         TOPICO_STATUS,
-        json.dumps({"online": False, "intervalo": intervalo, "erro": None, "em": None}),
+        json.dumps({"gateway": GATEWAY_ID, "online": False, "intervalo": intervalo,
+                    "erro": None, "em": None}),
         qos=1,
         retain=True,
     )
@@ -448,7 +514,8 @@ def ciclo(cliente):
 def main():
     criar_tabelas()
     cliente = criar_cliente()
-    log(f"Conectando a {BROKER}:{PORTA} ...")
+    log(f"Gateway {GATEWAY_ID} conectando a {BROKER}:{PORTA} ...")
+    log("Chave da AwesomeAPI: " + ("configurada" if CHAVE_API else "não configurada (limite menor)"))
     cliente.connect(BROKER, PORTA, keepalive=30)
     cliente.loop_start()  # rede MQTT roda em uma thread separada
     if not conectado.wait(timeout=15):

@@ -183,3 +183,4 @@ cython_debug/
 cotacoes.db
 .venv/
 .site/
+chave_api.txt
